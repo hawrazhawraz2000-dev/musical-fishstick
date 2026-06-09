@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PANOPTICON v2.4</title>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.21.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --g: #39ff14;
+  --g2: rgba(57,255,20,0.5);
+  --g3: rgba(57,255,20,0.2);
+  --g4: rgba(57,255,20,0.08);
+  --bg: #0a1628;
+  --bg2: rgba(8,18,35,0.92);
+}
+html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); font-family: 'Share Tech Mono', monospace; user-select: none; }
+
+#app { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
+
+/* ── Video / Canvas ── */
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.85; z-index: 1; }
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2; pointer-events: none; }
+
+/* ── Grid ── */
+#grid {
+  position: absolute; inset: 0; z-index: 3; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(57,255,20,0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(57,255,20,0.04) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+/* ── Scanlines ── */
+#scanlines {
+  position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  background-image: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.1) 2px, rgba(0,0,0,0.1) 4px);
+}
+/* ── Vignette ── */
+#vignette { position: absolute; inset: 0; z-index: 5; pointer-events: none; box-shadow: inset 0 0 180px rgba(0,5,20,0.9); }
+
+/* ── Top HUD ── */
+#hud-top {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 20;
+  display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid rgba(57,255,20,0.12);
+  pointer-events: none;
+}
+#hud-logo { display: flex; flex-direction: column; gap: 2px; }
+#hud-logo-row { display: flex; align-items: center; gap: 8px; }
+.logo-icon { width: 14px; height: 14px; color: var(--g); }
+#hud-title { font-size: 13px; font-weight: bold; letter-spacing: 0.3em; text-transform: uppercase; color: var(--g); }
+#hud-sub { font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(57,255,20,0.35); padding-left: 22px; }
+#hud-metrics { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.metric-row { display: flex; align-items: center; gap: 8px; }
+.metric-label { font-size: 9px; letter-spacing: 0.15em; color: rgba(57,255,20,0.4); }
+.metric-val { font-size: 9px; font-weight: bold; color: var(--g); min-width: 50px; text-align: right; }
+
+/* ── Crosshair ── */
+#crosshair {
+  position: absolute; inset: 0; z-index: 10; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.ch-h { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 40px; height: 1px; background: var(--g2); }
+.ch-v { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 1px; height: 40px; background: var(--g2); }
+#ch-ring {
+  position: absolute; width: 60px; height: 60px;
+  border: 1px dashed rgba(57,255,20,0.2);
+  border-radius: 50%;
+  animation: spin 8s linear infinite;
+  display: none;
+}
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* ── Tracked Objects Panel (right) ── */
+#panel-right {
+  position: absolute; top: 52px; right: 0; bottom: 52px; z-index: 20;
+  width: 148px; display: flex; flex-direction: column;
+  background: var(--bg2); border-left: 1px solid var(--g3);
+}
+#panel-right-header {
+  padding: 5px 8px; display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid rgba(57,255,20,0.25); background: var(--g4); flex-shrink: 0;
+}
+#panel-right-title { font-size: 9px; font-weight: bold; letter-spacing: 0.2em; text-transform: uppercase; color: var(--g); }
+#panel-count { font-size: 9px; font-weight: bold; padding: 1px 5px; background: var(--g); color: var(--bg); }
+#panel-fps-row {
+  padding: 4px 8px; display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid rgba(57,255,20,0.1); flex-shrink: 0;
+}
+.fps-label { font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; color: rgba(57,255,20,0.4); }
+#fps-val { font-size: 9px; font-weight: bold; color: var(--g); }
+#panel-list { flex: 1; overflow-y: auto; }
+#panel-list::-webkit-scrollbar { width: 3px; }
+#panel-list::-webkit-scrollbar-track { background: transparent; }
+#panel-list::-webkit-scrollbar-thumb { background: var(--g3); }
+.no-targets { padding: 24px 0; text-align: center; font-size: 8px; letter-spacing: 0.15em; text-transform: uppercase; font-style: italic; color: rgba(57,255,20,0.2); }
+.track-entry { padding: 5px 8px 5px; border-bottom: 1px solid rgba(57,255,20,0.08); }
+.track-entry.focused { background: rgba(57,255,20,0.07); }
+.track-id-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.track-id { font-size: 9px; font-weight: bold; letter-spacing: 0.1em; color: var(--g); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-dot { font-size: 7px; padding: 0 3px; background: rgba(57,255,20,0.2); color: var(--g); border: 1px solid rgba(57,255,20,0.3); flex-shrink: 0; }
+.track-data-row { display: flex; align-items: center; justify-content: space-between; }
+.track-key { font-size: 8px; color: rgba(57,255,20,0.35); }
+.track-val { font-size: 8px; font-weight: bold; color: rgba(57,255,20,0.75); }
+
+/* ── Smart Focus Panel (bottom-left) ── */
+#panel-focus {
+  position: absolute; bottom: 60px; left: 14px; z-index: 20;
+  width: 190px; display: none; flex-direction: column;
+}
+#focus-header {
+  padding: 4px 8px; display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid rgba(57,255,20,0.3); background: var(--g4);
+}
+#focus-header.new-target { background: rgba(57,255,20,0.2); border-bottom-color: rgba(57,255,20,0.8); }
+#focus-label-text { font-size: 9px; font-weight: bold; letter-spacing: 0.15em; text-transform: uppercase; color: var(--g); }
+#focus-conf { font-size: 9px; color: rgba(57,255,20,0.5); }
+#focus-canvas-wrap {
+  position: relative; height: 130px; overflow: hidden;
+  border: 1px solid rgba(57,255,20,0.25); border-top: none;
+}
+#focus-canvas-wrap.new-target { border-color: rgba(57,255,20,0.6); }
+#focus-canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.corner { position: absolute; width: 10px; height: 10px; border-color: rgba(57,255,20,0.6); border-style: solid; }
+.corner.tl { top: 0; left: 0; border-width: 1px 0 0 1px; }
+.corner.tr { top: 0; right: 0; border-width: 1px 1px 0 0; }
+.corner.bl { bottom: 0; left: 0; border-width: 0 0 1px 1px; }
+.corner.br { bottom: 0; right: 0; border-width: 0 1px 1px 0; }
+#focus-footer {
+  padding: 3px 8px; text-align: center;
+  border: 1px solid rgba(57,255,20,0.2); border-top: none;
+  background: rgba(57,255,20,0.05);
+}
+#focus-id { font-size: 9px; font-weight: bold; letter-spacing: 0.15em; text-transform: uppercase; color: var(--g); }
+
+/* ── Camera error banner ── */
+#cam-error {
+  position: absolute; top: 62px; left: 50%; transform: translateX(-50%); z-index: 25;
+  display: none; align-items: center; gap: 10px; padding: 6px 14px; white-space: nowrap;
+  border: 1px solid rgba(255,200,0,0.5); background: rgba(10,22,40,0.9);
+}
+#cam-error span { font-size: 9px; letter-spacing: 0.15em; text-transform: uppercase; color: #ffc800; }
+
+/* ── Bottom controls ── */
+#controls {
+  position: absolute; bottom: 0; left: 0; right: 0; z-index: 20;
+  padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: rgba(8,18,35,0.95); border-top: 1px solid var(--g3);
+  height: 52px;
+}
+.ctrl-btns { display: flex; gap: 8px; align-items: center; }
+.btn {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 14px; height: 34px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 9px; font-weight: bold; letter-spacing: 0.2em; text-transform: uppercase;
+  cursor: pointer; border: 1px solid; background: transparent; transition: all 0.15s;
+}
+#btn-engage { border-color: var(--g); color: var(--g); background: var(--g4); }
+#btn-engage:hover { background: rgba(57,255,20,0.15); }
+#btn-engage:disabled { opacity: 0.3; cursor: not-allowed; }
+#btn-halt { border-color: rgba(57,255,20,0.6); color: var(--g); display: none; }
+#btn-halt:hover { background: rgba(57,255,20,0.1); }
+#btn-dump { border-color: rgba(57,255,20,0.4); color: rgba(57,255,20,0.7); }
+#btn-dump:hover { background: rgba(57,255,20,0.07); }
+#btn-dump:disabled { opacity: 0.3; cursor: not-allowed; }
+
+.slider-wrap { display: flex; flex-direction: column; gap: 3px; width: 200px; flex-shrink: 0; }
+.slider-labels { display: flex; justify-content: space-between; font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; }
+.slider-top { color: rgba(57,255,20,0.4); }
+.slider-top span { color: var(--g); }
+.slider-bottom { color: rgba(57,255,20,0.2); }
+input[type=range] {
+  -webkit-appearance: none; width: 100%; height: 2px;
+  background: rgba(57,255,20,0.15); outline: none;
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 10px; height: 10px;
+  background: var(--g); border-radius: 0; cursor: pointer;
+}
+input[type=range]::-moz-range-thumb {
+  width: 10px; height: 10px; background: var(--g); border-radius: 0; border: none; cursor: pointer;
+}
+
+/* ── Loading overlay ── */
+#loading {
+  position: absolute; inset: 0; z-index: 100;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  background: rgba(10,22,40,0.95);
+}
+#loading-icon { font-size: 32px; color: var(--g); animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+#loading-text { font-size: 16px; font-weight: bold; letter-spacing: 0.3em; text-transform: uppercase; color: var(--g); animation: pulse 1s ease-in-out infinite; }
+#loading-bar-wrap { width: 220px; height: 2px; background: rgba(57,255,20,0.15); overflow: hidden; }
+#loading-bar { height: 100%; background: var(--g); animation: lbar 2s ease-in-out infinite; }
+@keyframes lbar { 0% { width: 0%; margin-left: 0%; } 50% { width: 70%; margin-left: 15%; } 100% { width: 0%; margin-left: 100%; } }
+#loading-sub { font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(57,255,20,0.35); }
+
+/* ── Tracking pulse ring ── */
+@keyframes tracking-pulse { 0%,100% { opacity: 0.4; } 50% { opacity: 1; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Camera feed -->
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+
+  <!-- Grid / scanlines / vignette -->
+  <div id="grid"></div>
+  <div id="scanlines"></div>
+  <div id="vignette"></div>
+
+  <!-- Top HUD -->
+  <div id="hud-top">
+    <div id="hud-logo">
+      <div id="hud-logo-row">
+        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="4 2"/>
+          <line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/>
+          <line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/>
+        </svg>
+        <span id="hud-title">Panopticon v2.4</span>
+      </div>
+      <div id="hud-sub">COCO-SSD MobileNet v2 // Real-time Object Tracking</div>
+    </div>
+    <div id="hud-metrics">
+      <div class="metric-row"><span class="metric-label">MEMORY:</span><span class="metric-val" id="m-mem">— MB</span></div>
+      <div class="metric-row"><span class="metric-label">CPU_LOAD:</span><span class="metric-val" id="m-cpu">—%</span></div>
+      <div class="metric-row"><span class="metric-label">LATENCY:</span><span class="metric-val" id="m-lat">—ms</span></div>
+      <div class="metric-row"><span class="metric-label">RESOLUTION:</span><span class="metric-val" id="m-res">—</span></div>
+    </div>
+  </div>
+
+  <!-- Camera error banner -->
+  <div id="cam-error">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffc800" stroke-width="2">
+      <line x1="1" y1="1" x2="23" y2="23"/><path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34"/>
+    </svg>
+    <span>Camera unavailable — allow access and refresh</span>
+  </div>
+
+  <!-- Crosshair -->
+  <div id="crosshair">
+    <div class="ch-h"></div>
+    <div class="ch-v"></div>
+    <div id="ch-ring"></div>
+  </div>
+
+  <!-- Tracked Objects Panel (right) -->
+  <div id="panel-right">
+    <div id="panel-right-header">
+      <span id="panel-right-title">Tracked</span>
+      <span id="panel-count">0</span>
+    </div>
+    <div id="panel-fps-row">
+      <span class="fps-label">FPS</span>
+      <span id="fps-val">0</span>
+    </div>
+    <div id="panel-list">
+      <div class="no-targets" id="no-targets-msg">No Targets</div>
+    </div>
+  </div>
+
+  <!-- Smart Focus Panel (bottom-left) -->
+  <div id="panel-focus">
+    <div id="focus-header">
+      <span id="focus-label-text">Smart Focus</span>
+      <span id="focus-conf">0%</span>
+    </div>
+    <div id="focus-canvas-wrap">
+      <canvas id="focus-canvas"></canvas>
+      <div class="corner tl"></div><div class="corner tr"></div>
+      <div class="corner bl"></div><div class="corner br"></div>
+    </div>
+    <div id="focus-footer"><span id="focus-id">—</span></div>
+  </div>
+
+  <!-- Bottom controls -->
+  <div id="controls">
+    <div class="ctrl-btns">
+      <button class="btn" id="btn-engage" disabled>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>
+        Engage Sensors
+      </button>
+      <button class="btn" id="btn-halt">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="18" height="18"/></svg>
+        Halt Sensors
+      </button>
+      <button class="btn" id="btn-dump" disabled>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
+        </svg>
+        Data Dump
+      </button>
+    </div>
+    <div class="slider-wrap">
+      <div class="slider-labels slider-top">
+        <span>Confidence Threshold</span>
+        <span id="thresh-val">50%</span>
+      </div>
+      <input type="range" id="threshold-slider" min="0" max="100" value="50">
+      <div class="slider-labels slider-bottom"><span>Noise</span><span>Strict</span></div>
+    </div>
+  </div>
+
+  <!-- Loading overlay -->
+  <div id="loading">
+    <div id="loading-icon">⊕</div>
+    <div id="loading-text">Initializing Neural Net...</div>
+    <div id="loading-bar-wrap"><div id="loading-bar"></div></div>
+    <div id="loading-sub">Loading COCO-SSD Model</div>
+  </div>
+</div>
+
+<script>
+// ── Constants ──────────────────────────────────────────────────
+const GREEN = '#39ff14';
+const FOCUS_PADDING = 32;
+const LOCK_DURATION = 3000;
+
+// ── State ──────────────────────────────────────────────────────
+let model = null;
+let stream = null;
+let animFrame = null;
+let isTracking = false;
+let threshold = 0.5;
+
+let prevTracked = new Map(); // id → TrackedObject
+let focusTarget = null;
+let focusLockUntil = 0;
+let prevIds = new Set();
+let newTargetTimer = null;
+
+let frameCount = 0;
+let fpsLastTime = performance.now();
+let fps = 0;
+
+// ── DOM refs ───────────────────────────────────────────────────
+const video       = document.getElementById('video');
+const overlay     = document.getElementById('overlay');
+const loading     = document.getElementById('loading');
+const camError    = document.getElementById('cam-error');
+const btnEngage   = document.getElementById('btn-engage');
+const btnHalt     = document.getElementById('btn-halt');
+const btnDump     = document.getElementById('btn-dump');
+const slider      = document.getElementById('threshold-slider');
+const threshVal   = document.getElementById('thresh-val');
+const panelList   = document.getElementById('panel-list');
+const panelCount  = document.getElementById('panel-count');
+const fpsVal      = document.getElementById('fps-val');
+const noTargets   = document.getElementById('no-targets-msg');
+const chRing      = document.getElementById('ch-ring');
+const focusPanel  = document.getElementById('panel-focus');
+const focusHeader = document.getElementById('focus-header');
+const focusLbl    = document.getElementById('focus-label-text');
+const focusConf   = document.getElementById('focus-conf');
+const focusWrap   = document.getElementById('focus-canvas-wrap');
+const focusCanvas = document.getElementById('focus-canvas');
+const focusId     = document.getElementById('focus-id');
+const mMem        = document.getElementById('m-mem');
+const mCpu        = document.getElementById('m-cpu');
+const mLat        = document.getElementById('m-lat');
+const mRes        = document.getElementById('m-res');
+
+const overlayCtx  = overlay.getContext('2d');
+const focusCtx    = focusCanvas.getContext('2d');
+
+// ── Load model ────────────────────────────────────────────────
+async function init() {
+  try {
+    try {
+      await tf.setBackend('webgl');
+      await tf.ready();
+    } catch (_) {
+      await tf.setBackend('cpu');
+      await tf.ready();
+    }
+    model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    loading.style.display = 'none';
+    btnEngage.disabled = false;
+    btnDump.disabled = false;
+    startMetrics();
+  } catch (e) {
+    document.getElementById('loading-text').textContent = 'Neural Core Failure';
+    document.getElementById('loading-sub').textContent = e.message || 'Failed to load model';
+    document.getElementById('loading-bar-wrap').style.display = 'none';
+  }
+}
+
+// ── Camera ────────────────────────────────────────────────────
+async function startCamera() {
+  const constraints = [
+    { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } },
+    { video: { width: { ideal: 1280 }, height: { ideal: 720 } } },
+    { video: true },
+  ];
+  for (const c of constraints) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(c);
+      video.srcObject = stream;
+      await new Promise(res => { video.onloadedmetadata = res; });
+      await video.play();
+      mRes.textContent = `${video.videoWidth}x${video.videoHeight}`;
+      return true;
+    } catch (_) {}
+  }
+  camError.style.display = 'flex';
+  return false;
+}
+
+// ── Object tracking helpers ───────────────────────────────────
+function matchByDistance(detections) {
+  const next = new Map();
+  const usedIds = new Set();
+
+  for (const det of detections) {
+    const [x, y, w, h] = det.bbox;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+
+    let bestId = null;
+    let bestDist = Infinity;
+    for (const [id, obj] of prevTracked) {
+      if (obj.class !== det.class) continue;
+      if (usedIds.has(id)) continue;
+      const dx = obj.center[0] - cx;
+      const dy = obj.center[1] - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < bestDist) { bestDist = dist; bestId = id; }
+    }
+
+    let id, velocity;
+    if (bestId && bestDist < 120) {
+      id = bestId;
+      const prev = prevTracked.get(bestId);
+      const rawVx = (cx - prev.center[0]) * 0.4;
+      const rawVy = (cy - prev.center[1]) * 0.4;
+      velocity = [prev.velocity[0] * 0.6 + rawVx * 0.4, prev.velocity[1] * 0.6 + rawVy * 0.4];
+      usedIds.add(id);
+    } else {
+      let maxNum = 0;
+      for (const [pid] of prevTracked) {
+        const parts = pid.split('_');
+        const cls = parts.slice(0, -1).join('_').toLowerCase();
+        if (cls === det.class.toLowerCase()) {
+          const n = parseInt(parts[parts.length - 1], 10);
+          if (!isNaN(n) && n > maxNum) maxNum = n;
+        }
+      }
+      for (const [, o] of next) {
+        if (o.class.toLowerCase() === det.class.toLowerCase()) maxNum++;
+      }
+      const num = String(maxNum + 1).padStart(3, '0');
+      id = `${det.class.toUpperCase()}_${num}`;
+      velocity = [0, 0];
+    }
+
+    next.set(id, { id, class: det.class, bbox: det.bbox, score: det.score, center: [cx, cy], velocity });
+  }
+  return next;
+}
+
+// ── Drawing on overlay canvas ─────────────────────────────────
+function drawTracked(objects) {
+  overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+
+  for (const obj of objects) {
+    const [x, y, w, h] = obj.bbox;
+
+    // Box fill
+    overlayCtx.fillStyle = 'rgba(57,255,20,0.12)';
+    overlayCtx.fillRect(x, y, w, h);
+
+    // Box stroke
+    overlayCtx.strokeStyle = GREEN;
+    overlayCtx.lineWidth = 1.5;
+    overlayCtx.strokeRect(x, y, w, h);
+
+    // Corner brackets
+    const len = 14;
+    overlayCtx.lineWidth = 2.5;
+    overlayCtx.beginPath();
+    overlayCtx.moveTo(x, y + len); overlayCtx.lineTo(x, y); overlayCtx.lineTo(x + len, y);
+    overlayCtx.moveTo(x + w - len, y); overlayCtx.lineTo(x + w, y); overlayCtx.lineTo(x + w, y + len);
+    overlayCtx.moveTo(x + w, y + h - len); overlayCtx.lineTo(x + w, y + h); overlayCtx.lineTo(x + w - len, y + h);
+    overlayCtx.moveTo(x, y + h - len); overlayCtx.lineTo(x, y + h); overlayCtx.lineTo(x + len, y + h);
+    overlayCtx.stroke();
+    overlayCtx.lineWidth = 1.5;
+
+    // Label ABOVE box
+    overlayCtx.font = 'bold 12px "Share Tech Mono", monospace';
+    overlayCtx.fillStyle = GREEN;
+    overlayCtx.fillText(obj.id, x, y - 6);
+
+    // Confidence BELOW box
+    overlayCtx.font = '11px "Share Tech Mono", monospace';
+    overlayCtx.fillText(`${(obj.score * 100).toFixed(0)}%`, x, y + h + 14);
+
+    // Velocity arrow
+    const [vx, vy] = obj.velocity;
+    const speed = Math.sqrt(vx * vx + vy * vy);
+    const bcx = x + w / 2;
+    const bcy = y + h / 2;
+
+    overlayCtx.strokeStyle = GREEN;
+    overlayCtx.lineWidth = 1.5;
+
+    if (speed > 0.3) {
+      const scale = Math.min(speed * 8, Math.min(w, h) * 0.35);
+      const nx = vx / speed;
+      const ny = vy / speed;
+      const ex = bcx + nx * scale;
+      const ey = bcy + ny * scale;
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(bcx, bcy);
+      overlayCtx.lineTo(ex, ey);
+      overlayCtx.stroke();
+      const angle = Math.atan2(ny, nx);
+      const a = 6;
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(ex, ey);
+      overlayCtx.lineTo(ex - a * Math.cos(angle - 0.4), ey - a * Math.sin(angle - 0.4));
+      overlayCtx.moveTo(ex, ey);
+      overlayCtx.lineTo(ex - a * Math.cos(angle + 0.4), ey - a * Math.sin(angle + 0.4));
+      overlayCtx.stroke();
+    } else {
+      overlayCtx.lineWidth = 1;
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(bcx - 5, bcy); overlayCtx.lineTo(bcx + 5, bcy);
+      overlayCtx.moveTo(bcx, bcy - 5); overlayCtx.lineTo(bcx, bcy + 5);
+      overlayCtx.stroke();
+    }
+  }
+}
+
+// ── Smart Focus ───────────────────────────────────────────────
+function drawFocus(target) {
+  if (!target || video.readyState < 4) return;
+  const [bx, by, bw, bh] = target.bbox;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const sx = Math.max(0, bx - FOCUS_PADDING);
+  const sy = Math.max(0, by - FOCUS_PADDING);
+  const sw = Math.min(vw - sx, bw + FOCUS_PADDING * 2);
+  const sh = Math.min(vh - sy, bh + FOCUS_PADDING * 2);
+
+  focusCanvas.width = sw;
+  focusCanvas.height = sh;
+  focusCtx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  // Green tint
+  focusCtx.fillStyle = 'rgba(57,255,20,0.06)';
+  focusCtx.fillRect(0, 0, sw, sh);
+
+  // Scanlines
+  focusCtx.fillStyle = 'rgba(0,0,0,0.2)';
+  for (let yy = 0; yy < sh; yy += 4) focusCtx.fillRect(0, yy, sw, 2);
+
+  // Bounding box in focus
+  const rx = bx - sx;
+  const ry = by - sy;
+  focusCtx.strokeStyle = GREEN;
+  focusCtx.lineWidth = 1.5;
+  focusCtx.strokeRect(rx, ry, bw, bh);
+
+  // Corner brackets
+  const len = 10;
+  focusCtx.lineWidth = 2;
+  focusCtx.beginPath();
+  focusCtx.moveTo(rx, ry + len); focusCtx.lineTo(rx, ry); focusCtx.lineTo(rx + len, ry);
+  focusCtx.moveTo(rx + bw - len, ry); focusCtx.lineTo(rx + bw, ry); focusCtx.lineTo(rx + bw, ry + len);
+  focusCtx.moveTo(rx + bw, ry + bh - len); focusCtx.lineTo(rx + bw, ry + bh); focusCtx.lineTo(rx + bw - len, ry + bh);
+  focusCtx.moveTo(rx, ry + bh - len); focusCtx.lineTo(rx, ry + bh); focusCtx.lineTo(rx + len, ry + bh);
+  focusCtx.stroke();
+
+  // Crosshair
+  const cx2 = rx + bw / 2;
+  const cy2 = ry + bh / 2;
+  focusCtx.fillStyle = GREEN;
+  focusCtx.fillRect(cx2 - 1, cy2 - 5, 2, 10);
+  focusCtx.fillRect(cx2 - 5, cy2 - 1, 10, 2);
+}
+
+function updateFocus(objects) {
+  const now = Date.now();
+  const currentIds = new Set(objects.map(o => o.id));
+  const newIds = [...currentIds].filter(id => !prevIds.has(id));
+
+  if (newIds.length > 0) {
+    const newObj = objects.filter(o => newIds.includes(o.id)).sort((a, b) => b.score - a.score)[0];
+    focusTarget = newObj;
+    focusLockUntil = now + LOCK_DURATION;
+    setFocusUI(newObj, true);
+  } else if (now < focusLockUntil && focusTarget) {
+    const refreshed = objects.find(o => o.id === focusTarget.id);
+    if (refreshed) { focusTarget = refreshed; setFocusUI(refreshed, false); }
+  } else {
+    const top = [...objects].sort((a, b) => b.score - a.score)[0];
+    if (!focusTarget || top.id !== focusTarget.id) {
+      focusTarget = top;
+      focusLockUntil = now + LOCK_DURATION;
+      setFocusUI(top, false);
+    }
+  }
+
+  prevIds = currentIds;
+  if (focusTarget) drawFocus(focusTarget);
+}
+
+function setFocusUI(obj, isNew) {
+  focusPanel.style.display = 'flex';
+  focusLbl.textContent = isNew ? 'NEW TARGET ACQUIRED' : 'Smart Focus';
+  focusConf.textContent = `${(obj.score * 100).toFixed(0)}%`;
+  focusId.textContent = obj.id;
+  if (isNew) {
+    focusHeader.classList.add('new-target');
+    focusWrap.classList.add('new-target');
+    if (newTargetTimer) clearTimeout(newTargetTimer);
+    newTargetTimer = setTimeout(() => {
+      focusHeader.classList.remove('new-target');
+      focusWrap.classList.remove('new-target');
+      focusLbl.textContent = 'Smart Focus';
+    }, 1200);
+  }
+}
+
+// ── Panel right update ────────────────────────────────────────
+function fmtVel(v) {
+  return `${v[0] >= 0 ? '+' : ''}${v[0].toFixed(1)},${v[1] >= 0 ? '+' : ''}${v[1].toFixed(1)}`;
+}
+
+function updatePanel(objects) {
+  panelCount.textContent = objects.length;
+  fpsVal.textContent = fps;
+
+  if (objects.length === 0) {
+    noTargets.style.display = 'block';
+    panelList.querySelectorAll('.track-entry').forEach(e => e.remove());
+    return;
+  }
+  noTargets.style.display = 'none';
+
+  // Remove stale entries
+  panelList.querySelectorAll('.track-entry').forEach(el => {
+    if (!objects.find(o => o.id === el.dataset.id)) el.remove();
+  });
+
+  for (const obj of objects) {
+    let el = panelList.querySelector(`[data-id="${obj.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'track-entry';
+      el.dataset.id = obj.id;
+      el.innerHTML = `
+        <div class="track-id-row">
+          <span class="track-id">${obj.id}</span>
+          <span class="focus-dot" style="display:none">●</span>
+        </div>
+        <div class="track-data-row"><span class="track-key">POS</span><span class="track-val pos-val"></span></div>
+        <div class="track-data-row"><span class="track-key">CONF</span><span class="track-val conf-val"></span></div>
+        <div class="track-data-row"><span class="track-key">VEL</span><span class="track-val vel-val"></span></div>
+      `;
+      panelList.appendChild(el);
+    }
+    const isFocused = focusTarget && focusTarget.id === obj.id;
+    el.classList.toggle('focused', isFocused);
+    el.querySelector('.focus-dot').style.display = isFocused ? 'inline' : 'none';
+    el.querySelector('.pos-val').textContent = `${Math.round(obj.center[0])},${Math.round(obj.center[1])}`;
+    el.querySelector('.conf-val').textContent = `${(obj.score * 100).toFixed(0)}%`;
+    el.querySelector('.vel-val').textContent = fmtVel(obj.velocity);
+  }
+}
+
+// ── Detection loop ────────────────────────────────────────────
+async function detectLoop() {
+  if (!isTracking || !model) return;
+
+  if (video.readyState === 4 && video.videoWidth > 0) {
+    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+    }
+
+    const t0 = performance.now();
+    try {
+      const preds = await model.detect(video);
+      const t1 = performance.now();
+      mLat.textContent = `${Math.round(t1 - t0)}ms`;
+
+      const filtered = preds.filter(p => p.score >= threshold);
+      const nextTracked = matchByDistance(filtered);
+      prevTracked = nextTracked;
+
+      const objects = [...nextTracked.values()];
+      drawTracked(objects);
+      updatePanel(objects);
+      if (objects.length > 0) updateFocus(objects);
+      else { focusPanel.style.display = 'none'; focusTarget = null; prevIds = new Set(); }
+
+      // FPS
+      frameCount++;
+      const now = performance.now();
+      if (now - fpsLastTime >= 1000) {
+        fps = Math.round(frameCount * 1000 / (now - fpsLastTime));
+        frameCount = 0;
+        fpsLastTime = now;
+        fpsVal.textContent = fps;
+      }
+    } catch (_) {}
+  }
+
+  if (isTracking) animFrame = requestAnimationFrame(detectLoop);
+}
+
+// ── Metrics ───────────────────────────────────────────────────
+function startMetrics() {
+  setInterval(() => {
+    if (performance.memory) mMem.textContent = `${Math.round(performance.memory.usedJSHeapSize / 1024 / 1024)} MB`;
+    mCpu.textContent = `${Math.min(Math.round(20 + fps * 1.5 + Math.random() * 5), 99).toFixed(1)}%`;
+  }, 1500);
+}
+
+// ── Controls ──────────────────────────────────────────────────
+btnEngage.addEventListener('click', async () => {
+  const ok = await startCamera();
+  if (!ok) return;
+  isTracking = true;
+  prevTracked = new Map();
+  prevIds = new Set();
+  focusTarget = null;
+  frameCount = 0;
+  fpsLastTime = performance.now();
+  btnEngage.style.display = 'none';
+  btnHalt.style.display = 'flex';
+  chRing.style.display = 'block';
+  detectLoop();
+});
+
+btnHalt.addEventListener('click', () => {
+  isTracking = false;
+  if (animFrame) { cancelAnimationFrame(animFrame); animFrame = null; }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.srcObject = null;
+  overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+  prevTracked = new Map();
+  focusTarget = null;
+  prevIds = new Set();
+  panelCount.textContent = '0';
+  fpsVal.textContent = '0';
+  noTargets.style.display = 'block';
+  panelList.querySelectorAll('.track-entry').forEach(e => e.remove());
+  focusPanel.style.display = 'none';
+  btnHalt.style.display = 'none';
+  btnEngage.style.display = 'flex';
+  chRing.style.display = 'none';
+  mLat.textContent = '—ms';
+});
+
+btnDump.addEventListener('click', () => {
+  const snap = document.createElement('canvas');
+  snap.width = overlay.width || 1280;
+  snap.height = overlay.height || 720;
+  const ctx = snap.getContext('2d');
+  ctx.drawImage(video, 0, 0, snap.width, snap.height);
+  ctx.drawImage(overlay, 0, 0, snap.width, snap.height);
+  ctx.fillStyle = 'rgba(10,20,10,0.7)';
+  ctx.fillRect(10, 10, 260, 36);
+  ctx.fillStyle = GREEN;
+  ctx.font = 'bold 13px "Share Tech Mono",monospace';
+  ctx.fillText(`PANOPTICON [${prevTracked.size} TRACKED]`, 18, 33);
+  const a = document.createElement('a');
+  a.download = `PANOPTICON_${Date.now()}.png`;
+  a.href = snap.toDataURL('image/png');
+  a.click();
+});
+
+slider.addEventListener('input', () => {
+  threshold = slider.value / 100;
+  threshVal.textContent = `${slider.value}%`;
+});
+
+// ── Boot ──────────────────────────────────────────────────────
+init();
+</script>
+</body>
+</html>
